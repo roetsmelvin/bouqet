@@ -88,7 +88,7 @@
             const pyodide = await loadPyodide();
 
             status.textContent = "Loading flower.py…";
-            const res = await fetch("proj/flower.py", { cache: "no-store" });
+            const res = await fetch("flower/flower.py", { cache: "no-store" });
             if (!res.ok) throw new Error("Could not load proj/flower.py");
             let source = await res.text();
             // In case flower.py calls main() unguarded: skip the terminal loop, the browser drives the frames
