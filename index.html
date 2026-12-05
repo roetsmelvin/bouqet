@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flower</title>
+    <style>
+        html, body { margin: 0; height: 100%; background: #0b0b10; }
+        #screen {
+            position: fixed; inset: 0; margin: 0; padding: 0;
+            font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+            font-size: 14px; line-height: 1.2;
+            color: #ddd; white-space: pre; overflow: hidden;
+        }
+        #status {
+            position: fixed; inset: 0; display: grid; place-items: center;
+            font: 16px system-ui, sans-serif; color: #f5a3c7;
+        }
+    </style>
+    <!-- Pyodide runs real Python in the browser, so Live Server (static files only) is enough -->
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+</head>
+<body>
+    <pre id="screen"></pre>
+    <div id="status">Loading Python…</div>
+
+    <script>
+        const screen = document.getElementById("screen");
+        const status = document.getElementById("status");
+
+        // xterm 256-colour palette, so the ANSI codes from flower.py become CSS colours
+        const PALETTE = (() => {
+            const out = ["#000000", "#800000", "#008000", "#808000", "#000080", "#800080", "#008080", "#c0c0c0",
+                         "#808080", "#ff0000", "#00ff00", "#ffff00", "#0000ff", "#ff00ff", "#00ffff", "#ffffff"];
+            const steps = [0, 95, 135, 175, 215, 255];
+            for (let i = 0; i < 216; i++) {
+                out.push(`rgb(${steps[Math.floor(i / 36)]},${steps[Math.floor(i / 6) % 6]},${steps[i % 6]})`);
+            }
+            for (let i = 0; i < 24; i++) {
+                const g = 8 + i * 10;
+                out.push(`rgb(${g},${g},${g})`);
+            }
+            return out;
+        })();
+
+        const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+        // Turn the ANSI string that flower.render() returns into coloured HTML
+        function ansiToHtml(text) {
+            let html = "";
+            let open = false;
+            let last = 0;
+            const re = /\x1b\[([\d;?]*)([A-Za-z])/g;
+            let m;
+            while ((m = re.exec(text))) {
+                html += escapeHtml(text.slice(last, m.index));
+                last = re.lastIndex;
+                if (m[2] !== "m") continue;               // cursor codes like \x1b[H are ignored
+                const parts = m[1].split(";");
+                if (open) { html += "</span>"; open = false; }
+                if (parts[0] === "38" && parts[1] === "5") {
+                    html += `<span style="color:${PALETTE[+parts[2]]}">`;
+                    open = true;
+                }
+            }
+            html += escapeHtml(text.slice(last));
+            if (open) html += "</span>";
+            return html;
+        }
+
+        // How many character cells fit in the window (like shutil.get_terminal_size in the terminal)
+        function gridSize() {
+            const probe = document.createElement("span");
+            probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
+            probe.style.font = getComputedStyle(screen).font;
+            probe.textContent = "M".repeat(100);
+            document.body.appendChild(probe);
+            const charW = probe.getBoundingClientRect().width / 100;
+            const charH = parseFloat(getComputedStyle(screen).lineHeight);
+            probe.remove();
+            return {
+                cols: Math.max(20, Math.floor(window.innerWidth / charW) - 1),
+                rows: Math.max(12, Math.floor(window.innerHeight / charH) - 1),
+            };
+        }
+
+        async function start() {
+            const pyodide = await loadPyodide();
+
+            status.textContent = "Loading flower.py…";
+            const res = await fetch("proj/flower.py", { cache: "no-store" });
+            if (!res.ok) throw new Error("Could not load proj/flower.py");
+            let source = await res.text();
+            // In case flower.py calls main() unguarded: skip the terminal loop, the browser drives the frames
+            source = source.replace(/\nmain\(\)\s*$/, "\n");
+            pyodide.FS.writeFile("flower.py", source);
+
+            pyodide.runPython(`
+import flower
+
+_scene = flower.build_scene()
+_hearts = []
+
+def frame(t, dt, cols, rows):
+    flower.update_hearts(_hearts, dt)
+    return flower.render(_scene, t, cols, rows, _hearts)
+`);
+            const frame = pyodide.globals.get("frame");
+            const fps = pyodide.runPython("flower.FPS");
+
+            status.remove();
+            let size = gridSize();
+            window.addEventListener("resize", () => { size = gridSize(); });
+
+            const t0 = performance.now();
+            let prev = t0;
+            function tick(now) {
+                if (now - prev >= 1000 / fps - 2) {
+                    const dt = (now - prev) / 1000;
+                    prev = now;
+                    screen.innerHTML = ansiToHtml(frame((now - t0) / 1000, dt, size.cols, size.rows));
+                }
+                requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+        }
+
+        start().catch((err) => {
+            console.error(err);
+            status.textContent = "Error: " + err.message;
+        });
+    </script>
+</body>
+</html>
